@@ -3,211 +3,166 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Трійки трикутників — візуалізатор</title>
+<title>Трійки трикутників</title>
 <style>
-  :root { --bg:#fafaf7; --fg:#1d1d1b; --muted:#6b6b66; --line:#d9d9d3; --ok:#2e7d32; --bad:#c62828; }
-  * { box-sizing: border-box; }
-  body { margin:0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--fg); }
-  header { padding:14px 20px 4px; }
-  h1 { font-size:20px; margin:0 0 4px; }
-  header p { margin:0; color:var(--muted); max-width:820px; }
-  .bar { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; padding:10px 20px; }
-  .bar label { color:var(--muted); }
-  button { font:inherit; padding:5px 12px; border:1px solid var(--line); background:#fff; border-radius:6px; cursor:pointer; }
-  button:hover { border-color:#999; }
-  input[type=number] { font:inherit; width:90px; padding:4px 6px; border:1px solid var(--line); border-radius:6px; }
-  #status { padding:4px 20px 8px; font-weight:600; }
-  #status .ok { color:var(--ok); } #status .bad { color:var(--bad); }
-  #wrap { padding:0 12px 20px; }
-  svg { width:100%; height:calc(100vh - 190px); min-height:380px; display:block; background:#fff; border:1px solid var(--line); border-radius:8px; touch-action:manipulation; user-select:none; }
-  .cell { fill:transparent; stroke:var(--line); stroke-width:0.02; }
-  .paint { stroke:#1d1d1b; stroke-width:0.035; }
-  .stray { stroke:var(--bad); stroke-width:0.07; stroke-dasharray:0.12 0.08; }
-  .ghost { pointer-events:none; stroke-width:0.04; fill-opacity:0.45; }
-  .ghost.okp { fill:#888; stroke:#444; } .ghost.badp { fill:var(--bad); stroke:var(--bad); }
-  .hint { color:var(--muted); font-size:13px; padding:0 20px 8px; }
+  html, body { margin:0; height:100%; background:#fff; overflow:hidden; }
+  svg { width:100vw; height:100vh; display:block; touch-action:none; user-select:none; -webkit-user-select:none; }
+  .grid { fill:none; stroke:#e4e4e0; stroke-width:0.02; }
+  .shape { cursor:grab; }
+  .shape.drag { cursor:grabbing; }
+  .shape.anim { transition: transform 120ms ease-out; }
+  .shape polygon { stroke:#222; stroke-width:0.03; stroke-linejoin:round; }
+  .over { fill:#e53935; fill-opacity:0.55; stroke:#b71c1c; stroke-width:0.06; pointer-events:none; }
 </style>
 </head>
 <body>
-<header>
-  <h1>Трійки трикутників</h1>
-  <p>Кожен колір займає три кутові клітинки трикутника зі стороною 2. Усі пофарбовані клітинки мають бути зв'язні через спільні сторони.</p>
-</header>
-<div class="bar">
-  <span><label>Розмір сітки</label> <input id="radius" type="number" min="3" max="30" value="6"></span>
-  <button id="undo">Скасувати</button>
-  <button id="clear">Очистити</button>
-  <span><label>N =</label> <input id="n" type="number" min="1" max="60" value="7"> <button id="solve">Показати розв'язок</button></span>
-</div>
-<div id="status"></div>
-<div class="hint">Наведіть на клітинку — вона стане серединою фігури. Клік — поставити фігуру (сіра підказка); якщо вона не вміщується (червона), клік на пофарбовану клітинку прибирає її фігуру. Правий клік завжди прибирає фігуру. Червоний пунктир позначає клітинки поза найбільшою зв'язною частиною.</div>
-<div id="wrap"><svg id="svg" xmlns="http://www.w3.org/2000/svg"></svg></div>
+<svg id="svg" xmlns="http://www.w3.org/2000/svg">
+  <g id="grid"></g>
+  <g id="shapes"></g>
+  <g id="overlaps"></g>
+</svg>
 <script>
 "use strict";
-// Cell (x,y,o): o=0 up triangle with lattice vertices (x,y),(x+1,y),(x,y+1);
-// o=1 down triangle with vertices (x+1,y),(x,y+1),(x+1,y+1).
-// Piece (x,y,0): up cells (x,y),(x+1,y),(x,y+1)  — middle is down (x,y).
-// Piece (x,y,1): down cells (x+1,y),(x,y+1),(x+1,y+1) — middle is up (x+1,y+1).
-const S = Math.sqrt(3) / 2;
-const key = (x, y, o) => x + "," + y + "," + o;
-const P = (a, b) => [a + b / 2, -b * S];
-function verts(x, y, o) {
-  return o === 0 ? [P(x, y), P(x + 1, y), P(x, y + 1)] : [P(x + 1, y), P(x, y + 1), P(x + 1, y + 1)];
-}
-function nbrs(x, y, o) {
-  return o === 0 ? [[x, y, 1], [x - 1, y, 1], [x, y - 1, 1]] : [[x, y, 0], [x + 1, y, 0], [x, y + 1, 0]];
-}
-function pieceCells(x, y, t) {
-  return t === 0 ? [[x, y, 0], [x + 1, y, 0], [x, y + 1, 0]] : [[x + 1, y, 1], [x, y + 1, 1], [x + 1, y + 1, 1]];
-}
-// hovered cell is the middle of the piece
-function pieceAround(x, y, o) { return o === 1 ? [x, y, 0] : [x - 1, y - 1, 1]; }
+// Lattice point (a,b) -> world (a + b/2, -b*S). Cell (x,y,o): o=0 up, o=1 down.
+// Shape (x,y,0): up cells (x,y),(x+1,y),(x,y+1). Shape (x,y,1): down cells (x+1,y),(x,y+1),(x+1,y+1).
+const S = Math.sqrt(3) / 2, R = 14, NS = "http://www.w3.org/2000/svg";
+const W = (a, b) => [a + b / 2, -b * S];
+const toLat = (X, Y) => { const b = -Y / S; return [X - b / 2, b]; };
+const cellVerts = (x, y, o) => o === 0 ? [[x, y], [x + 1, y], [x, y + 1]] : [[x + 1, y], [x, y + 1], [x + 1, y + 1]];
+const shapeCells = (t) => t === 0 ? [[0, 0, 0], [1, 0, 0], [0, 1, 0]] : [[1, 0, 1], [0, 1, 1], [1, 1, 1]];
 const hexd = (a, b) => Math.max(Math.abs(a), Math.abs(b), Math.abs(a + b));
+const inGrid = (x, y, o) => cellVerts(x, y, o).every(([a, b]) => hexd(a, b) <= R);
+const shapeFits = (x, y, t) => shapeCells(t).every(([dx, dy, o]) => inGrid(x + dx, y + dy, o));
+const pts = (vs) => vs.map(([a, b]) => W(a, b).join(",")).join(" ");
 
 const svg = document.getElementById("svg");
-const NS = "http://www.w3.org/2000/svg";
-let R = 6;
-let pieces = [];          // {x,y,t,color}
-let owner = new Map();    // cell key -> piece index
-let hover = null;
-let colorSeq = 0;
+const gGrid = document.getElementById("grid"), gShapes = document.getElementById("shapes"), gOver = document.getElementById("overlaps");
+svg.setAttribute("viewBox", `${-R - 0.5} ${-R * S - 0.5} ${2 * R + 1} ${2 * R * S + 1}`);
 
-function color(i) { return `hsl(${(i * 137.508) % 360} 70% 58%)`; }
-function inRegion(x, y, o) { return verts(x, y, o).length && cellVertsLattice(x, y, o).every(([a, b]) => hexd(a, b) <= R); }
-function cellVertsLattice(x, y, o) {
-  return o === 0 ? [[x, y], [x + 1, y], [x, y + 1]] : [[x + 1, y], [x, y + 1], [x + 1, y + 1]];
-}
-function rebuildOwner() {
-  owner = new Map();
-  pieces.forEach((p, i) => pieceCells(p.x, p.y, p.t).forEach(c => owner.set(key(...c), i)));
-}
-function canPlace(x, y, t) {
-  return pieceCells(x, y, t).every(c => inRegion(...c) && !owner.has(key(...c)));
-}
-function components() {
-  const seen = new Set(), comps = [];
-  for (const k of owner.keys()) {
-    if (seen.has(k)) continue;
-    const comp = [k]; seen.add(k);
-    for (let i = 0; i < comp.length; i++) {
-      const [x, y, o] = comp[i].split(",").map(Number);
-      for (const n of nbrs(x, y, o)) {
-        const nk = key(...n);
-        if (owner.has(nk) && !seen.has(nk)) { seen.add(nk); comp.push(nk); }
-      }
-    }
-    comps.push(comp);
-  }
-  return comps;
-}
-function poly(x, y, o, cls) {
-  const el = document.createElementNS(NS, "polygon");
-  el.setAttribute("points", verts(x, y, o).map(p => p.join(",")).join(" "));
-  el.setAttribute("class", cls);
-  return el;
-}
-function render() {
-  svg.innerHTML = "";
-  const pad = 0.6, w = 2 * R + 2 * pad, h = 2 * R * S + 2 * pad;
-  svg.setAttribute("viewBox", `${-R - pad} ${-R * S - pad} ${w} ${h}`);
-  const comps = components();
-  comps.sort((a, b) => b.length - a.length);
-  const stray = new Set(comps.slice(1).flat());
-  for (let x = -R - 1; x <= R; x++) for (let y = -R - 1; y <= R; y++) for (let o = 0; o < 2; o++) {
-    if (!inRegion(x, y, o)) continue;
-    const k = key(x, y, o);
-    const el = poly(x, y, o, "cell");
-    if (owner.has(k)) {
-      el.setAttribute("class", "paint" + (stray.has(k) ? " stray" : ""));
-      el.style.fill = pieces[owner.get(k)].color;
-    }
-    el.dataset.c = k;
-    svg.appendChild(el);
-  }
-  // stray outlines on top
-  svg.querySelectorAll(".stray").forEach(e => svg.appendChild(e));
-  if (hover) {
-    const [px, py, pt] = pieceAround(...hover);
-    const ok = canPlace(px, py, pt);
-    for (const c of pieceCells(px, py, pt)) svg.appendChild(poly(...c, "ghost " + (ok ? "okp" : "badp")));
-  }
-  const n = pieces.length, st = document.getElementById("status");
-  if (n === 0) { st.innerHTML = "N = 0"; return; }
-  const conn = comps.length === 1;
-  st.innerHTML = `N = ${n} &nbsp;·&nbsp; ` + (conn
-    ? `<span class="ok">зв'язно ✓</span>`
-    : `<span class="bad">не зв'язно ✗ (${comps.length} ${plural(comps.length)})</span>`);
-}
-function plural(k) {
-  const a = k % 10, b = k % 100;
-  return a === 1 && b !== 11 ? "частина" : a >= 2 && a <= 4 && (b < 12 || b > 14) ? "частини" : "частин";
-}
-function cellFromEvent(ev) {
-  const t = ev.target;
-  return t && t.dataset && t.dataset.c ? t.dataset.c.split(",").map(Number) : null;
-}
-svg.addEventListener("mousemove", ev => {
-  const c = cellFromEvent(ev);
-  if (String(c) !== String(hover)) { hover = c; render(); }
-});
-svg.addEventListener("mouseleave", () => { hover = null; render(); });
-function removeAt(c) {
-  const i = owner.get(key(...c));
-  if (i === undefined) return false;
-  pieces.splice(i, 1); rebuildOwner(); return true;
-}
-svg.addEventListener("click", ev => {
-  const c = cellFromEvent(ev); if (!c) return;
-  const [px, py, pt] = pieceAround(...c);
-  if (!canPlace(px, py, pt)) { if (removeAt(c)) render(); return; }
-  pieces.push({ x: px, y: py, t: pt, color: color(colorSeq++) });
-  rebuildOwner(); render();
-});
-svg.addEventListener("contextmenu", ev => {
-  ev.preventDefault();
-  const c = cellFromEvent(ev); if (c && removeAt(c)) render();
-});
-document.getElementById("undo").onclick = () => { pieces.pop(); rebuildOwner(); render(); };
-document.getElementById("clear").onclick = () => { pieces = []; colorSeq = 0; rebuildOwner(); render(); };
-document.getElementById("radius").onchange = ev => {
-  R = Math.max(3, Math.min(30, +ev.target.value || 6)); ev.target.value = R;
-  pieces = pieces.filter(p => pieceCells(p.x, p.y, p.t).every(c => inRegion(...c)));
-  rebuildOwner(); render();
-};
+// grid: one path of all cell outlines
+let d = "";
+for (let x = -R - 1; x <= R; x++) for (let y = -R - 1; y <= R; y++) for (let o = 0; o < 2; o++)
+  if (inGrid(x, y, o)) d += "M" + cellVerts(x, y, o).map(([a, b]) => W(a, b).join(",")).join("L") + "Z";
+const gridPath = document.createElementNS(NS, "path");
+gridPath.setAttribute("d", d); gridPath.setAttribute("class", "grid");
+gGrid.appendChild(gridPath);
+// invisible hit area for spawning
+const hit = document.createElementNS(NS, "polygon");
+hit.setAttribute("points", pts([[R, 0], [0, R], [-R, R], [-R, 0], [0, -R], [R, -R]]));
+hit.setAttribute("fill", "transparent");
+gGrid.appendChild(hit);
 
-// Construction: even N = chain of N/2 two-shape blocks; odd N >= 5 = a five-shape base + chain.
-const PAIR = [[0, 0, 0], [-1, 0, 1]], STEP = [-2, 1];
-const FIVE = [[0, 0, 1], [0, 3, 1], [1, 1, 0], [1, 1, 1], [1, 3, 0]], FIVE_OFF = [-1, 1];
-function construct(n) {
-  if (n === 1 || n === 3) return null;
-  let base = [], off = [0, 0], m = n / 2;
-  if (n % 2) { base = FIVE.map(p => p.slice()); off = FIVE_OFF; m = (n - 5) / 2; }
-  for (let k = 0; k < m; k++)
-    for (const [x, y, t] of PAIR) base.push([x + off[0] + k * STEP[0], y + off[1] + k * STEP[1], t]);
-  return base;
+let shapes = [], hue = 0;
+function makeShape(x, y, t) {
+  const g = document.createElementNS(NS, "g");
+  g.setAttribute("class", "shape");
+  const s = { x, y, t, g, color: `hsl(${40 + (hue++ * 137.508) % 270} 68% 60%)` };
+  g.__s = s;
+  drawShape(s); gShapes.appendChild(g); shapes.push(s);
+  return s;
 }
-document.getElementById("solve").onclick = () => {
-  const inp = document.getElementById("n");
-  const n = Math.max(1, Math.min(60, Math.floor(+inp.value) || 1)); inp.value = n;
-  const res = construct(n);
-  if (!res) {
-    pieces = []; colorSeq = 0; rebuildOwner(); render();
-    document.getElementById("status").innerHTML = `N = ${n}: <span class="bad">розв'язку не існує (відповідь NO)</span>`;
+function drawShape(s) {
+  s.g.innerHTML = "";
+  for (const [dx, dy, o] of shapeCells(s.t)) {
+    const p = document.createElementNS(NS, "polygon");
+    p.setAttribute("points", pts(cellVerts(dx, dy, o)));
+    p.setAttribute("fill", s.color);
+    s.g.appendChild(p);
+  }
+  place(s, s.x, s.y);
+}
+function place(s, fx, fy) { const [X, Y] = W(fx, fy); s.g.setAttribute("transform", `translate(${X} ${Y})`); s.g.style.transform = `translate(${X}px, ${Y}px)`; }
+
+function updateOverlaps() {
+  const count = new Map();
+  for (const s of shapes) for (const [dx, dy, o] of shapeCells(s.t)) {
+    const k = (s.x + dx) + "," + (s.y + dy) + "," + o;
+    count.set(k, (count.get(k) || 0) + 1);
+  }
+  gOver.innerHTML = "";
+  for (const [k, c] of count) if (c > 1) {
+    const [x, y, o] = k.split(",").map(Number);
+    const p = document.createElementNS(NS, "polygon");
+    p.setAttribute("points", pts(cellVerts(x, y, o)));
+    p.setAttribute("class", "over");
+    gOver.appendChild(p);
+  }
+}
+
+function worldPoint(ev) {
+  const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
+  const q = pt.matrixTransform(svg.getScreenCTM().inverse());
+  return [q.x, q.y];
+}
+// nearest lattice point to continuous lattice coords (fa, fb), by true distance
+function nearest(fa, fb) {
+  let best = null, bd = Infinity;
+  for (const a of [Math.floor(fa), Math.ceil(fa)]) for (const b of [Math.floor(fb), Math.ceil(fb)]) {
+    const [X1, Y1] = W(fa, fb), [X2, Y2] = W(a, b), dd = Math.hypot(X1 - X2, Y1 - Y2);
+    if (dd < bd) { bd = dd; best = [a, b]; }
+  }
+  return [best, bd];
+}
+
+let drag = null;
+const SNAP = 0.45;
+svg.addEventListener("contextmenu", ev => ev.preventDefault());
+svg.addEventListener("pointerdown", ev => {
+  const g = ev.target.closest(".shape");
+  if (ev.button === 2) {
+    if (g) { const s = g.__s; shapes.splice(shapes.indexOf(s), 1); g.remove(); updateOverlaps(); }
     return;
   }
-  // center the construction
-  const cs = res.flatMap(p => pieceCells(...p));
-  const cx = Math.round(cs.reduce((s, c) => s + c[0], 0) / cs.length);
-  const cy = Math.round(cs.reduce((s, c) => s + c[1], 0) / cs.length);
-  const placed = res.map(([x, y, t]) => [x - cx, y - cy, t]);
-  let need = 3;
-  for (const p of placed) for (const c of pieceCells(...p)) for (const [a, b] of cellVertsLattice(...c)) need = Math.max(need, hexd(a, b));
-  R = Math.max(R, need + 1); document.getElementById("radius").value = R;
-  colorSeq = 0;
-  pieces = placed.map(([x, y, t]) => ({ x, y, t, color: color(colorSeq++) }));
-  rebuildOwner(); render();
-};
-render();
+  if (ev.button !== 0) return;
+  const [X, Y] = worldPoint(ev);
+  if (!g) {
+    // spawn an up shape whose middle (down) cell contains the pointer
+    const [a, b] = toLat(X, Y);
+    let x = Math.floor(a), y = Math.floor(b);
+    const t = (a - x) + (b - y) > 1 ? 1 : 0; // the cell under the pointer: 0 up, 1 down
+    const [sx, sy, st] = t === 1 ? [x, y, 0] : [x - 1, y - 1, 1];
+    if (shapeFits(sx, sy, st)) { makeShape(sx, sy, st); updateOverlaps(); }
+    return;
+  }
+  const s = g.__s;
+  gShapes.appendChild(g); // bring to front
+  s.g.classList.remove("anim");
+  drag = { s, X0: X, Y0: Y, x0: s.x, y0: s.y, moved: false, id: ev.pointerId };
+  svg.setPointerCapture(ev.pointerId);
+});
+svg.addEventListener("pointermove", ev => {
+  if (!drag || ev.pointerId !== drag.id) return;
+  const [X, Y] = worldPoint(ev);
+  if (!drag.moved && Math.hypot(X - drag.X0, Y - drag.Y0) < 0.12) return;
+  drag.moved = true; drag.s.g.classList.add("drag");
+  const [da, db] = toLat(X - drag.X0 + 0, Y - drag.Y0 + 0);
+  const fa = drag.x0 + da, fb = drag.y0 + db;
+  const [[na, nb], dist] = nearest(fa, fb);
+  // soft snap: pull toward the nearest lattice position, fully when close
+  const k = Math.max(0, 1 - dist / SNAP), pull = k * k * (3 - 2 * k);
+  place(drag.s, fa + (na - fa) * pull, fb + (nb - fb) * pull);
+});
+function endDrag(ev) {
+  if (!drag || ev.pointerId !== drag.id) return;
+  const s = drag.s;
+  s.g.classList.remove("drag");
+  if (!drag.moved) {
+    // click: flip around the middle cell (up <-> down, the two interlock)
+    const [nx, ny, nt] = s.t === 0 ? [s.x - 1, s.y - 1, 1] : [s.x + 1, s.y + 1, 0];
+    if (shapeFits(nx, ny, nt)) { s.x = nx; s.y = ny; s.t = nt; drawShape(s); }
+  } else {
+    const [X, Y] = worldPoint(ev);
+    const [da, db] = toLat(X - drag.X0, Y - drag.Y0);
+    const [[na, nb]] = nearest(drag.x0 + da, drag.y0 + db);
+    if (shapeFits(na, nb, s.t)) { s.x = na; s.y = nb; }
+    s.g.classList.add("anim");
+    place(s, s.x, s.y);
+  }
+  drag = null;
+  updateOverlaps();
+}
+svg.addEventListener("pointerup", endDrag);
+svg.addEventListener("pointercancel", endDrag);
 </script>
 </body>
 </html>
