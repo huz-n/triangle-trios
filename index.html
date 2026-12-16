@@ -7,7 +7,6 @@
 <style>
   html, body { margin:0; height:100%; background:#fff; overflow:hidden; }
   svg { width:100vw; height:100vh; display:block; touch-action:none; user-select:none; -webkit-user-select:none; cursor:default; }
-  svg.pan { cursor:grabbing; }
   .grid { fill:none; stroke:#d6d6d0; stroke-width:0.03; }
   .shape { cursor:grab; }
   .shape.drag { cursor:grabbing; }
@@ -41,7 +40,7 @@
 "use strict";
 // Lattice point (a,b) -> world (a + b/2, -b*S). Cell (x,y,o): o=0 up, o=1 down.
 // Shape (x,y,0): up cells (x,y),(x+1,y),(x,y+1). Shape (x,y,1): down cells (x+1,y),(x,y+1),(x+1,y+1).
-const S = Math.sqrt(3) / 2, R = 30, NS = "http://www.w3.org/2000/svg";
+const S = Math.sqrt(3) / 2, R = 7, NS = "http://www.w3.org/2000/svg";
 const W = (a, b) => [a + b / 2, -b * S];
 const toLat = (X, Y) => { const b = -Y / S; return [X - b / 2, b]; };
 const cellVerts = (x, y, o) => o === 0 ? [[x, y], [x + 1, y], [x, y + 1]] : [[x + 1, y], [x, y + 1], [x + 1, y + 1]];
@@ -56,26 +55,8 @@ const PALETTE = ["#f2b705", "#7cc242", "#4a90d9", "#f28c28", "#9b6fd0", "#2ab3a6
 const svg = document.getElementById("svg");
 const gGrid = document.getElementById("grid"), gShapes = document.getElementById("shapes"), gOver = document.getElementById("overlaps");
 
-// ---- camera ----
-const cam = { x: 0, y: 0, w: 14 };           // centre and visible width in world units
-const MIN_W = 4, MAX_W = 2 * R + 6;
-function applyCam() {
-  cam.w = Math.min(MAX_W, Math.max(MIN_W, cam.w));
-  const h = cam.w * svg.clientHeight / Math.max(1, svg.clientWidth);
-  // keep the view on the grid; centre it when the view is larger than the grid
-  const lx = Math.max(0, R + 1 - cam.w / 2), ly = Math.max(0, R * S + 1 - h / 2);
-  cam.x = Math.max(-lx, Math.min(lx, cam.x)); cam.y = Math.max(-ly, Math.min(ly, cam.y));
-  svg.setAttribute("viewBox", `${cam.x - cam.w / 2} ${cam.y - h / 2} ${cam.w} ${h}`);
-}
-function zoomAt(clientX, clientY, f) {
-  const [X, Y] = worldAt(clientX, clientY);
-  const w0 = cam.w; cam.w = Math.min(MAX_W, Math.max(MIN_W, cam.w * f));
-  const k = cam.w / w0;
-  cam.x = X + (cam.x - X) * k; cam.y = Y + (cam.y - Y) * k;
-  applyCam();
-}
-window.addEventListener("resize", applyCam);
-svg.addEventListener("wheel", ev => { ev.preventDefault(); zoomAt(ev.clientX, ev.clientY, Math.exp(ev.deltaY * (ev.ctrlKey ? 0.01 : 0.0015))); }, { passive: false });
+// ---- fixed view: the whole hexagon fits the window ----
+svg.setAttribute("viewBox", `${-R - 0.6} ${-R * S - 0.6} ${2 * R + 1.2} ${2 * R * S + 1.2}`);
 
 // ---- grid ----
 let d = "";
@@ -141,71 +122,44 @@ function nearest(fa, fb) {
   return [best, bd];
 }
 const SNAP = 0.45, CLICK_PX = 5;
-const pointers = new Map();   // active pointers: id -> {x,y}
-let act = null;               // current gesture
+let act = null;
 svg.addEventListener("contextmenu", ev => ev.preventDefault());
 
 svg.addEventListener("pointerdown", ev => {
-  svg.setPointerCapture(ev.pointerId);
-  pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-  if (pointers.size === 2) {                       // pinch zoom (touch)
-    if (act && act.kind === "shape") { place(act.s, act.s.x, act.s.y); act.s.g.classList.remove("drag"); }
-    const [p, q] = [...pointers.values()];
-    act = { kind: "pinch", dist: Math.hypot(p.x - q.x, p.y - q.y) };
-    return;
-  }
-  if (pointers.size > 2) return;
+  if (act) return;
   const g = ev.target.closest(".shape");
   if (ev.button === 2) {
     if (g) { shapes.splice(shapes.indexOf(g.__s), 1); g.remove(); updateOverlaps(); }
-    act = null; return;
+    return;
   }
-  if (ev.button === 1) { act = { kind: "pan", sx: ev.clientX, sy: ev.clientY, cx: cam.x, cy: cam.y, moved: true }; return; }
   if (ev.button !== 0) return;
+  svg.setPointerCapture(ev.pointerId);
   const [X, Y] = worldAt(ev.clientX, ev.clientY);
   if (g) {
     const s = g.__s;
     gShapes.appendChild(g); s.g.classList.remove("anim");
-    act = { kind: "shape", s, sx: ev.clientX, sy: ev.clientY, X0: X, Y0: Y, x0: s.x, y0: s.y, moved: false };
+    act = { kind: "shape", id: ev.pointerId, s, sx: ev.clientX, sy: ev.clientY, X0: X, Y0: Y, x0: s.x, y0: s.y, moved: false };
   } else {
-    act = { kind: "pan", sx: ev.clientX, sy: ev.clientY, cx: cam.x, cy: cam.y, X0: X, Y0: Y, moved: false };
+    act = { kind: "empty", id: ev.pointerId, sx: ev.clientX, sy: ev.clientY, X0: X, Y0: Y, moved: false };
   }
 });
 
 svg.addEventListener("pointermove", ev => {
-  if (!pointers.has(ev.pointerId)) return;
-  pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-  if (!act) return;
-  if (act.kind === "pinch") {
-    const [p, q] = [...pointers.values()];
-    const dd = Math.hypot(p.x - q.x, p.y - q.y);
-    zoomAt((p.x + q.x) / 2, (p.y + q.y) / 2, act.dist / dd); act.dist = dd;
-    return;
-  }
+  if (!act || ev.pointerId !== act.id) return;
   if (!act.moved && Math.hypot(ev.clientX - act.sx, ev.clientY - act.sy) < CLICK_PX) return;
   act.moved = true;
-  if (act.kind === "pan") {
-    svg.classList.add("pan");
-    const k = cam.w / svg.clientWidth;
-    cam.x = act.cx - (ev.clientX - act.sx) * k; cam.y = act.cy - (ev.clientY - act.sy) * k;
-    applyCam();
-  } else if (act.kind === "shape") {
-    act.s.g.classList.add("drag");
-    const [X, Y] = worldAt(ev.clientX, ev.clientY);
-    const [da, db] = toLat(X - act.X0, Y - act.Y0);
-    const fa = act.x0 + da, fb = act.y0 + db;
-    const [[na, nb], dist] = nearest(fa, fb);
-    const k = Math.max(0, 1 - dist / SNAP), pull = k * k * (3 - 2 * k);   // soft snap
-    place(act.s, fa + (na - fa) * pull, fb + (nb - fb) * pull);
-  }
+  if (act.kind !== "shape") return;
+  act.s.g.classList.add("drag");
+  const [X, Y] = worldAt(ev.clientX, ev.clientY);
+  const [da, db] = toLat(X - act.X0, Y - act.Y0);
+  const fa = act.x0 + da, fb = act.y0 + db;
+  const [[na, nb], dist] = nearest(fa, fb);
+  const k = Math.max(0, 1 - dist / SNAP), pull = k * k * (3 - 2 * k);   // soft snap
+  place(act.s, fa + (na - fa) * pull, fb + (nb - fb) * pull);
 });
 
 function endPointer(ev) {
-  if (!pointers.has(ev.pointerId)) return;
-  pointers.delete(ev.pointerId);
-  if (!act) return;
-  if (act.kind === "pinch") { if (pointers.size === 0) act = null; return; }
-  svg.classList.remove("pan");
+  if (!act || ev.pointerId !== act.id) return;
   if (act.kind === "shape") {
     const s = act.s;
     s.g.classList.remove("drag");
@@ -222,7 +176,7 @@ function endPointer(ev) {
       place(s, s.x, s.y);
     }
     updateOverlaps();
-  } else if (act.kind === "pan" && !act.moved && ev.type === "pointerup") {
+  } else if (!act.moved && ev.type === "pointerup") {
     // click on empty grid: add a shape whose middle is the clicked cell
     const [a, b] = toLat(act.X0, act.Y0);
     const x = Math.floor(a), y = Math.floor(b);
@@ -234,7 +188,6 @@ function endPointer(ev) {
 }
 svg.addEventListener("pointerup", endPointer);
 svg.addEventListener("pointercancel", endPointer);
-applyCam();
 </script>
 </body>
 </html>
