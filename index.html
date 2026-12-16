@@ -6,26 +6,42 @@
 <title>Трійки трикутників</title>
 <style>
   html, body { margin:0; height:100%; background:#fff; overflow:hidden; }
-  svg { width:100vw; height:100vh; display:block; touch-action:none; user-select:none; -webkit-user-select:none; }
-  .grid { fill:none; stroke:#e4e4e0; stroke-width:0.02; }
+  svg { width:100vw; height:100vh; display:block; touch-action:none; user-select:none; -webkit-user-select:none; cursor:default; }
+  svg.pan { cursor:grabbing; }
+  .grid { fill:none; stroke:#d6d6d0; stroke-width:0.03; }
   .shape { cursor:grab; }
   .shape.drag { cursor:grabbing; }
   .shape.anim { transition: transform 120ms ease-out; }
-  .shape polygon { stroke:#222; stroke-width:0.03; stroke-linejoin:round; }
-  .over { fill:#e53935; fill-opacity:0.55; stroke:#b71c1c; stroke-width:0.06; pointer-events:none; }
+  .shape polygon { stroke:#222; stroke-width:0.04; stroke-linejoin:round; }
+  .over { fill:url(#hatch); stroke:#d32f2f; stroke-width:0.09; stroke-linejoin:round; pointer-events:none; }
+  #clear { position:fixed; top:12px; left:12px; width:40px; height:40px; padding:0; border:1px solid #ddd; border-radius:10px;
+           background:#fff; cursor:pointer; display:grid; place-items:center; box-shadow:0 1px 3px rgba(0,0,0,.08); }
+  #clear:hover { border-color:#aaa; }
+  #clear svg { width:20px; height:20px; cursor:pointer; }
 </style>
 </head>
 <body>
 <svg id="svg" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <pattern id="hatch" width="0.18" height="0.18" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="0.18" height="0.18" fill="#ef5350" fill-opacity="0.55"/>
+      <rect width="0.07" height="0.18" fill="#b71c1c" fill-opacity="0.8"/>
+    </pattern>
+  </defs>
   <g id="grid"></g>
   <g id="shapes"></g>
   <g id="overlaps"></g>
 </svg>
+<button id="clear" aria-label="Очистити">
+  <svg viewBox="0 0 24 24" fill="none" stroke="#444" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>
+  </svg>
+</button>
 <script>
 "use strict";
 // Lattice point (a,b) -> world (a + b/2, -b*S). Cell (x,y,o): o=0 up, o=1 down.
 // Shape (x,y,0): up cells (x,y),(x+1,y),(x,y+1). Shape (x,y,1): down cells (x+1,y),(x,y+1),(x+1,y+1).
-const S = Math.sqrt(3) / 2, R = 14, NS = "http://www.w3.org/2000/svg";
+const S = Math.sqrt(3) / 2, R = 30, NS = "http://www.w3.org/2000/svg";
 const W = (a, b) => [a + b / 2, -b * S];
 const toLat = (X, Y) => { const b = -Y / S; return [X - b / 2, b]; };
 const cellVerts = (x, y, o) => o === 0 ? [[x, y], [x + 1, y], [x, y + 1]] : [[x + 1, y], [x, y + 1], [x + 1, y + 1]];
@@ -34,32 +50,53 @@ const hexd = (a, b) => Math.max(Math.abs(a), Math.abs(b), Math.abs(a + b));
 const inGrid = (x, y, o) => cellVerts(x, y, o).every(([a, b]) => hexd(a, b) <= R);
 const shapeFits = (x, y, t) => shapeCells(t).every(([dx, dy, o]) => inGrid(x + dx, y + dy, o));
 const pts = (vs) => vs.map(([a, b]) => W(a, b).join(",")).join(" ");
+// Palette in the spirit of the statement pictures; no reds (red marks overlaps).
+const PALETTE = ["#f2b705", "#7cc242", "#4a90d9", "#f28c28", "#9b6fd0", "#2ab3a6", "#ec6fa9", "#8d6e4f", "#c3d12e", "#5bc5f2", "#3f5bb5", "#5e9e3a"];
 
 const svg = document.getElementById("svg");
 const gGrid = document.getElementById("grid"), gShapes = document.getElementById("shapes"), gOver = document.getElementById("overlaps");
-svg.setAttribute("viewBox", `${-R - 0.5} ${-R * S - 0.5} ${2 * R + 1} ${2 * R * S + 1}`);
 
-// grid: one path of all cell outlines
+// ---- camera ----
+const cam = { x: 0, y: 0, w: 14 };           // centre and visible width in world units
+const MIN_W = 4, MAX_W = 2 * R + 6;
+function applyCam() {
+  cam.w = Math.min(MAX_W, Math.max(MIN_W, cam.w));
+  const h = cam.w * svg.clientHeight / Math.max(1, svg.clientWidth);
+  // keep the view on the grid; centre it when the view is larger than the grid
+  const lx = Math.max(0, R + 1 - cam.w / 2), ly = Math.max(0, R * S + 1 - h / 2);
+  cam.x = Math.max(-lx, Math.min(lx, cam.x)); cam.y = Math.max(-ly, Math.min(ly, cam.y));
+  svg.setAttribute("viewBox", `${cam.x - cam.w / 2} ${cam.y - h / 2} ${cam.w} ${h}`);
+}
+function zoomAt(clientX, clientY, f) {
+  const [X, Y] = worldAt(clientX, clientY);
+  const w0 = cam.w; cam.w = Math.min(MAX_W, Math.max(MIN_W, cam.w * f));
+  const k = cam.w / w0;
+  cam.x = X + (cam.x - X) * k; cam.y = Y + (cam.y - Y) * k;
+  applyCam();
+}
+window.addEventListener("resize", applyCam);
+svg.addEventListener("wheel", ev => { ev.preventDefault(); zoomAt(ev.clientX, ev.clientY, Math.exp(ev.deltaY * (ev.ctrlKey ? 0.01 : 0.0015))); }, { passive: false });
+
+// ---- grid ----
 let d = "";
 for (let x = -R - 1; x <= R; x++) for (let y = -R - 1; y <= R; y++) for (let o = 0; o < 2; o++)
-  if (inGrid(x, y, o)) d += "M" + cellVerts(x, y, o).map(([a, b]) => W(a, b).join(",")).join("L") + "Z";
+  if (inGrid(x, y, o)) d += "M" + cellVerts(x, y, o).map(([a, b]) => W(a, b).map(v => +v.toFixed(4)).join(",")).join("L") + "Z";
 const gridPath = document.createElementNS(NS, "path");
 gridPath.setAttribute("d", d); gridPath.setAttribute("class", "grid");
 gGrid.appendChild(gridPath);
-// invisible hit area for spawning
 const hit = document.createElementNS(NS, "polygon");
 hit.setAttribute("points", pts([[R, 0], [0, R], [-R, R], [-R, 0], [0, -R], [R, -R]]));
-hit.setAttribute("fill", "transparent");
+hit.setAttribute("fill", "transparent"); hit.dataset.grid = "1";
 gGrid.appendChild(hit);
 
-let shapes = [], hue = 0;
+// ---- shapes ----
+let shapes = [], colorIdx = 0;
 function makeShape(x, y, t) {
   const g = document.createElementNS(NS, "g");
   g.setAttribute("class", "shape");
-  const s = { x, y, t, g, color: `hsl(${40 + (hue++ * 137.508) % 270} 68% 60%)` };
+  const s = { x, y, t, g, color: PALETTE[colorIdx++ % PALETTE.length] };
   g.__s = s;
   drawShape(s); gShapes.appendChild(g); shapes.push(s);
-  return s;
 }
 function drawShape(s) {
   s.g.innerHTML = "";
@@ -71,8 +108,7 @@ function drawShape(s) {
   }
   place(s, s.x, s.y);
 }
-function place(s, fx, fy) { const [X, Y] = W(fx, fy); s.g.setAttribute("transform", `translate(${X} ${Y})`); s.g.style.transform = `translate(${X}px, ${Y}px)`; }
-
+function place(s, fx, fy) { const [X, Y] = W(fx, fy); s.g.style.transform = `translate(${X}px, ${Y}px)`; }
 function updateOverlaps() {
   const count = new Map();
   for (const s of shapes) for (const [dx, dy, o] of shapeCells(s.t)) {
@@ -88,13 +124,14 @@ function updateOverlaps() {
     gOver.appendChild(p);
   }
 }
+document.getElementById("clear").onclick = () => { shapes = []; colorIdx = 0; gShapes.innerHTML = ""; updateOverlaps(); };
 
-function worldPoint(ev) {
-  const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
+// ---- input ----
+function worldAt(cx, cy) {
+  const pt = svg.createSVGPoint(); pt.x = cx; pt.y = cy;
   const q = pt.matrixTransform(svg.getScreenCTM().inverse());
   return [q.x, q.y];
 }
-// nearest lattice point to continuous lattice coords (fa, fb), by true distance
 function nearest(fa, fb) {
   let best = null, bd = Infinity;
   for (const a of [Math.floor(fa), Math.ceil(fa)]) for (const b of [Math.floor(fb), Math.ceil(fb)]) {
@@ -103,66 +140,101 @@ function nearest(fa, fb) {
   }
   return [best, bd];
 }
-
-let drag = null;
-const SNAP = 0.45;
+const SNAP = 0.45, CLICK_PX = 5;
+const pointers = new Map();   // active pointers: id -> {x,y}
+let act = null;               // current gesture
 svg.addEventListener("contextmenu", ev => ev.preventDefault());
+
 svg.addEventListener("pointerdown", ev => {
+  svg.setPointerCapture(ev.pointerId);
+  pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+  if (pointers.size === 2) {                       // pinch zoom (touch)
+    if (act && act.kind === "shape") { place(act.s, act.s.x, act.s.y); act.s.g.classList.remove("drag"); }
+    const [p, q] = [...pointers.values()];
+    act = { kind: "pinch", dist: Math.hypot(p.x - q.x, p.y - q.y) };
+    return;
+  }
+  if (pointers.size > 2) return;
   const g = ev.target.closest(".shape");
   if (ev.button === 2) {
-    if (g) { const s = g.__s; shapes.splice(shapes.indexOf(s), 1); g.remove(); updateOverlaps(); }
-    return;
+    if (g) { shapes.splice(shapes.indexOf(g.__s), 1); g.remove(); updateOverlaps(); }
+    act = null; return;
   }
+  if (ev.button === 1) { act = { kind: "pan", sx: ev.clientX, sy: ev.clientY, cx: cam.x, cy: cam.y, moved: true }; return; }
   if (ev.button !== 0) return;
-  const [X, Y] = worldPoint(ev);
-  if (!g) {
-    // spawn an up shape whose middle (down) cell contains the pointer
-    const [a, b] = toLat(X, Y);
-    let x = Math.floor(a), y = Math.floor(b);
-    const t = (a - x) + (b - y) > 1 ? 1 : 0; // the cell under the pointer: 0 up, 1 down
-    const [sx, sy, st] = t === 1 ? [x, y, 0] : [x - 1, y - 1, 1];
-    if (shapeFits(sx, sy, st)) { makeShape(sx, sy, st); updateOverlaps(); }
+  const [X, Y] = worldAt(ev.clientX, ev.clientY);
+  if (g) {
+    const s = g.__s;
+    gShapes.appendChild(g); s.g.classList.remove("anim");
+    act = { kind: "shape", s, sx: ev.clientX, sy: ev.clientY, X0: X, Y0: Y, x0: s.x, y0: s.y, moved: false };
+  } else {
+    act = { kind: "pan", sx: ev.clientX, sy: ev.clientY, cx: cam.x, cy: cam.y, X0: X, Y0: Y, moved: false };
+  }
+});
+
+svg.addEventListener("pointermove", ev => {
+  if (!pointers.has(ev.pointerId)) return;
+  pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+  if (!act) return;
+  if (act.kind === "pinch") {
+    const [p, q] = [...pointers.values()];
+    const dd = Math.hypot(p.x - q.x, p.y - q.y);
+    zoomAt((p.x + q.x) / 2, (p.y + q.y) / 2, act.dist / dd); act.dist = dd;
     return;
   }
-  const s = g.__s;
-  gShapes.appendChild(g); // bring to front
-  s.g.classList.remove("anim");
-  drag = { s, X0: X, Y0: Y, x0: s.x, y0: s.y, moved: false, id: ev.pointerId };
-  svg.setPointerCapture(ev.pointerId);
-});
-svg.addEventListener("pointermove", ev => {
-  if (!drag || ev.pointerId !== drag.id) return;
-  const [X, Y] = worldPoint(ev);
-  if (!drag.moved && Math.hypot(X - drag.X0, Y - drag.Y0) < 0.12) return;
-  drag.moved = true; drag.s.g.classList.add("drag");
-  const [da, db] = toLat(X - drag.X0 + 0, Y - drag.Y0 + 0);
-  const fa = drag.x0 + da, fb = drag.y0 + db;
-  const [[na, nb], dist] = nearest(fa, fb);
-  // soft snap: pull toward the nearest lattice position, fully when close
-  const k = Math.max(0, 1 - dist / SNAP), pull = k * k * (3 - 2 * k);
-  place(drag.s, fa + (na - fa) * pull, fb + (nb - fb) * pull);
-});
-function endDrag(ev) {
-  if (!drag || ev.pointerId !== drag.id) return;
-  const s = drag.s;
-  s.g.classList.remove("drag");
-  if (!drag.moved) {
-    // click: flip around the middle cell (up <-> down, the two interlock)
-    const [nx, ny, nt] = s.t === 0 ? [s.x - 1, s.y - 1, 1] : [s.x + 1, s.y + 1, 0];
-    if (shapeFits(nx, ny, nt)) { s.x = nx; s.y = ny; s.t = nt; drawShape(s); }
-  } else {
-    const [X, Y] = worldPoint(ev);
-    const [da, db] = toLat(X - drag.X0, Y - drag.Y0);
-    const [[na, nb]] = nearest(drag.x0 + da, drag.y0 + db);
-    if (shapeFits(na, nb, s.t)) { s.x = na; s.y = nb; }
-    s.g.classList.add("anim");
-    place(s, s.x, s.y);
+  if (!act.moved && Math.hypot(ev.clientX - act.sx, ev.clientY - act.sy) < CLICK_PX) return;
+  act.moved = true;
+  if (act.kind === "pan") {
+    svg.classList.add("pan");
+    const k = cam.w / svg.clientWidth;
+    cam.x = act.cx - (ev.clientX - act.sx) * k; cam.y = act.cy - (ev.clientY - act.sy) * k;
+    applyCam();
+  } else if (act.kind === "shape") {
+    act.s.g.classList.add("drag");
+    const [X, Y] = worldAt(ev.clientX, ev.clientY);
+    const [da, db] = toLat(X - act.X0, Y - act.Y0);
+    const fa = act.x0 + da, fb = act.y0 + db;
+    const [[na, nb], dist] = nearest(fa, fb);
+    const k = Math.max(0, 1 - dist / SNAP), pull = k * k * (3 - 2 * k);   // soft snap
+    place(act.s, fa + (na - fa) * pull, fb + (nb - fb) * pull);
   }
-  drag = null;
-  updateOverlaps();
+});
+
+function endPointer(ev) {
+  if (!pointers.has(ev.pointerId)) return;
+  pointers.delete(ev.pointerId);
+  if (!act) return;
+  if (act.kind === "pinch") { if (pointers.size === 0) act = null; return; }
+  svg.classList.remove("pan");
+  if (act.kind === "shape") {
+    const s = act.s;
+    s.g.classList.remove("drag");
+    if (!act.moved) {
+      // click: flip (up <-> down); the flipped shape covers the old middle cell
+      const [nx, ny, nt] = s.t === 0 ? [s.x - 1, s.y - 1, 1] : [s.x + 1, s.y + 1, 0];
+      if (shapeFits(nx, ny, nt)) { s.x = nx; s.y = ny; s.t = nt; drawShape(s); }
+    } else {
+      const [X, Y] = worldAt(ev.clientX, ev.clientY);
+      const [da, db] = toLat(X - act.X0, Y - act.Y0);
+      const [[na, nb]] = nearest(act.x0 + da, act.y0 + db);
+      if (shapeFits(na, nb, s.t)) { s.x = na; s.y = nb; }
+      s.g.classList.add("anim");
+      place(s, s.x, s.y);
+    }
+    updateOverlaps();
+  } else if (act.kind === "pan" && !act.moved && ev.type === "pointerup") {
+    // click on empty grid: add a shape whose middle is the clicked cell
+    const [a, b] = toLat(act.X0, act.Y0);
+    const x = Math.floor(a), y = Math.floor(b);
+    const down = (a - x) + (b - y) > 1;
+    const [sx, sy, st] = down ? [x, y, 0] : [x - 1, y - 1, 1];
+    if (shapeFits(sx, sy, st)) { makeShape(sx, sy, st); updateOverlaps(); }
+  }
+  act = null;
 }
-svg.addEventListener("pointerup", endDrag);
-svg.addEventListener("pointercancel", endDrag);
+svg.addEventListener("pointerup", endPointer);
+svg.addEventListener("pointercancel", endPointer);
+applyCam();
 </script>
 </body>
 </html>
