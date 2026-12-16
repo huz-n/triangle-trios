@@ -17,6 +17,7 @@
            background:#fff; cursor:pointer; display:grid; place-items:center; box-shadow:0 1px 3px rgba(0,0,0,.08); }
   #clear:hover { border-color:#aaa; }
   #clear svg { width:20px; height:20px; cursor:pointer; }
+  #count { position:fixed; top:12px; left:64px; height:40px; line-height:40px; color:#999; font:16px/40px system-ui, -apple-system, "Segoe UI", sans-serif; pointer-events:none; user-select:none; }
 </style>
 </head>
 <body>
@@ -36,6 +37,7 @@
     <path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>
   </svg>
 </button>
+<div id="count">N = 0</div>
 <script>
 "use strict";
 // Lattice point (a,b) -> world (a + b/2, -b*S). Cell (x,y,o): o=0 up, o=1 down.
@@ -91,6 +93,7 @@ function drawShape(s) {
 }
 function place(s, fx, fy) { const [X, Y] = W(fx, fy); s.g.style.transform = `translate(${X}px, ${Y}px)`; }
 function updateOverlaps() {
+  document.getElementById("count").textContent = "N = " + shapes.length;
   const count = new Map();
   for (const s of shapes) for (const [dx, dy, o] of shapeCells(s.t)) {
     const k = (s.x + dx) + "," + (s.y + dy) + "," + o;
